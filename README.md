@@ -159,6 +159,18 @@ Run with `python3 ./run.py`
  
     * Shows printer info.
 
+ Control: Motion Menu
+
+    * Max Velocity, Max Acceleration, and Square Corner Velocity.
+    * Adapted to Klipper: these are global limits applied live via
+      SET_VELOCITY_LIMIT. (Klipper has no per-axis limits or runtime
+      steps-per-mm, so those Marlin items are intentionally omitted.)
+    * Values reset to printer.cfg defaults on a Klipper restart.
+
+ Preheat presets (PLA / ABS)
+
+    * Edited nozzle/bed/fan values are saved with "Save" and persist
+      across restarts in preheat_presets.json next to the script.
+
 ## Notworking:
-    * Save / Loding Preheat setting, hardcode on start can be changed in menu but will not retane on restart.
-    * The Control: Motion Menu
+    * (nothing currently tracked)
