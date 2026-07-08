@@ -1,11 +1,10 @@
-from asyncio.tasks import sleep
 import threading
 import errno
 import select
 import socket
 import json
 import requests
-from requests.exceptions import ConnectionError
+from requests.exceptions import ConnectionError, RequestException
 import atexit
 import time
 import asyncio
@@ -229,6 +228,13 @@ class PrinterData:
 	feedrate_percentage = 100
 	temphot = 0
 	tempbed = 0
+	last_E_scale = 0.0
+	absolute_moves = True
+	absolute_extrude = True
+	X_MAX_POS = 220
+	Y_MAX_POS = 220
+	job_Info = None
+	file_name = ""
 
 	HMI_ValueStruct = HMI_value_t()
 	HMI_flag = HMI_Flag_t()
@@ -282,7 +288,11 @@ class PrinterData:
 	# ------------- Klipper Function ----------
 
 	def klippy_callback(self, line):
-		klippyData = json.loads(line)
+		try:
+			klippyData = json.loads(line)
+		except (JSONDecodeError, ValueError):
+			print('ERROR: Unable to parse klippy line')
+			return
 		status = None
 		if 'result' in klippyData:
 			if 'status' in klippyData['result']:
@@ -340,7 +350,11 @@ class PrinterData:
 	# ------------- OctoPrint Function ----------
 
 	def getREST(self, path):
-		r = self.op.s.get(self.op.base_address + path)
+		try:
+			r = self.op.s.get(self.op.base_address + path, timeout=5)
+		except RequestException as e:
+			print('REST GET failed for %s: %s' % (path, e))
+			return None
 		d = r.content.decode('utf-8')
 		try:
 			return json.loads(d)
@@ -349,7 +363,10 @@ class PrinterData:
 		return None
 
 	async def _postREST(self, path, json):
-		self.op.s.post(self.op.base_address + path, json=json)
+		try:
+			self.op.s.post(self.op.base_address + path, json=json, timeout=5)
+		except RequestException as e:
+			print('REST POST failed for %s: %s' % (path, e))
 
 	def postREST(self, path, json):
 		self.event_loop.call_soon_threadsafe(asyncio.create_task,self._postREST(path,json))
@@ -368,22 +385,32 @@ class PrinterData:
 		#alternative approach
 		#full_version = self.getREST('/printer/info')['result']['software_version']
 		#self.SHORT_BUILD_VERSION = '-'.join(full_version.split('-', 2)[:2])
-		self.SHORT_BUILD_VERSION = self.getREST('/machine/update/status?refresh=false')['result']['version_info']['klipper']['version']
+		try:
+			self.SHORT_BUILD_VERSION = self.getREST('/machine/update/status?refresh=false')['result']['version_info']['klipper']['version']
+		except (TypeError, KeyError):
+			print('Warning: could not read Klipper version')
 
-		data = self.getREST('/printer/objects/query?toolhead')['result']['status']
-		toolhead = data['toolhead']
-		volume = toolhead['axis_maximum'] #[x,y,z,w]
-		self.MACHINE_SIZE = "{}x{}x{}".format(
-			int(volume[0]),
-			int(volume[1]),
-			int(volume[2])
-		)
-		self.X_MAX_POS = int(volume[0])
-		self.Y_MAX_POS = int(volume[1])
+		try:
+			data = self.getREST('/printer/objects/query?toolhead')['result']['status']
+			toolhead = data['toolhead']
+			volume = toolhead['axis_maximum'] #[x,y,z,w]
+			self.MACHINE_SIZE = "{}x{}x{}".format(
+				int(volume[0]),
+				int(volume[1]),
+				int(volume[2])
+			)
+			self.X_MAX_POS = int(volume[0])
+			self.Y_MAX_POS = int(volume[1])
+		except (TypeError, KeyError):
+			print('Warning: could not read toolhead volume; using defaults')
 
 	def GetFiles(self, refresh=False):
 		if not self.files or refresh:
-			self.files = self.getREST('/server/files/list')["result"]
+			data = self.getREST('/server/files/list')
+			if data and 'result' in data:
+				self.files = data['result']
+			elif not self.files:
+				self.files = []
 		names = []
 		for fl in self.files:
 			names.append(fl["path"])
@@ -396,16 +423,15 @@ class PrinterData:
 			print('Warning: Missing result or status in response:', data)
 			return False
 		data = data['result']['status']
-		gcm = data['gcode_move']
-		z_offset = gcm['homing_origin'][2] #z offset
-		flow_rate = gcm['extrude_factor'] * 100 #flow rate percent
-		self.absolute_moves = gcm['absolute_coordinates'] #absolute or relative
-		self.absolute_extrude = gcm['absolute_extrude'] #absolute or relative
-		speed = gcm['speed'] #current speed in mm/s
-		print_speed = gcm['speed_factor'] * 100 #print speed percent
-		bed = data['heater_bed'] #temperature, target
-		extruder = data['extruder'] #temperature, target
-		fan = data['fan']
+		gcm = data.get('gcode_move', {})
+		z_offset = gcm.get('homing_origin', [0, 0, 0, 0])[2] #z offset
+		self.absolute_moves = gcm.get('absolute_coordinates', True) #absolute or relative
+		self.absolute_extrude = gcm.get('absolute_extrude', True) #absolute or relative
+		print_speed = gcm.get('speed_factor', 1) * 100 #print speed percent
+		self.feedrate_percentage = int(print_speed)  # keep status area in sync with Klipper
+		bed = data.get('heater_bed', {'temperature': 0, 'target': 0}) #temperature, target
+		extruder = data.get('extruder', {'temperature': 0, 'target': 0}) #temperature, target
+		fan = data.get('fan', {'speed': 0})
 		Update = False
 		try:
 			if self.thermalManager['temp_bed']['celsius'] != int(bed['temperature']):
@@ -441,15 +467,21 @@ class PrinterData:
 		return Update
 
 	def printingIsPaused(self):
+		if not self.job_Info:
+			return False
 		return self.job_Info['print_stats']['state'] == "paused" or self.job_Info['print_stats']['state'] == "pausing"
 
 	def getPercent(self):
+		if not self.job_Info:
+			return 0
 		if self.job_Info['virtual_sdcard']['is_active']:
 			return self.job_Info['virtual_sdcard']['progress'] * 100
 		else:
 			return 0
 
 	def duration(self):
+		if not self.job_Info:
+			return 0
 		if self.job_Info['virtual_sdcard']['is_active']:
 			return self.job_Info['print_stats']['print_duration']
 		return 0
@@ -476,7 +508,7 @@ class PrinterData:
 
 	def resume_job(self): #fixed
 		print('Resuming job:')
-		self.postREST('printer/print/resume', json=None)
+		self.postREST('/printer/print/resume', json=None)
 
 	def set_feedrate(self, fr):
 		self.feedrate_percentage = fr
@@ -521,6 +553,11 @@ class PrinterData:
 
 	def setBedTemp(self, target):
 		self.sendGCode('M140 S%s' % target)
+
+	def setFanSpeed(self, percent):
+		# M106 expects 0-255
+		speed = int(max(0, min(100, percent)) * 255 / 100)
+		self.sendGCode('M106 S%s' % speed)
 
 	def preHeat(self, bedtemp, exttemp, toolnum=0):
 # these work but invoke a wait which hangs the screen until they finish.

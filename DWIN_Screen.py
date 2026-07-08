@@ -2,9 +2,21 @@ import time
 import math
 import serial
 import struct
+import threading
+
+
+def _locked(func):
+	"""Serialize a full LCD command (buffer assembly + Send) so that
+	commands issued from the GPIO/encoder thread and the status-update
+	timer thread cannot interleave their bytes into a single frame."""
+	def wrapper(self, *args, **kwargs):
+		with self._lock:
+			return func(self, *args, **kwargs)
+	return wrapper
 
 
 class T5UIC1_LCD:
+	_lock = threading.RLock()
 	address = 0x2A
 	DWIN_BufTail = [0xCC, 0x33, 0xC3, 0x3C]
 	DWIN_SendBuf = []
@@ -105,7 +117,6 @@ class T5UIC1_LCD:
 
 	# Handshake (1: Success, 0: Fail)
 	def Handshake(self):
-		i = 0
 		self.Byte(0x00)
 		self.Send()
 		time.sleep(0.1)
@@ -126,13 +137,15 @@ class T5UIC1_LCD:
 
 	# Set the backlight luminance
 	#  luminance: (0x00-0xFF)
+	@_locked
 	def Backlight_SetLuminance(self, luminance):
 		self.Byte(0x30)
-		self.Byte(_MAX(luminance, 0x1F))
+		self.Byte(max(luminance, 0x1F))
 		self.Send()
 
 	# Set screen display direction
 	#  dir: 0=0°, 1=90°, 2=180°, 3=270°
+	@_locked
 	def Frame_SetDir(self, dir):
 		self.Byte(0x34)
 		self.Byte(0x5A)
@@ -141,6 +154,7 @@ class T5UIC1_LCD:
 		self.Send()
 
 	# Update display
+	@_locked
 	def UpdateLCD(self):
 		self.Byte(0x3D)
 		self.Send()
@@ -149,6 +163,7 @@ class T5UIC1_LCD:
 
 	# Clear screen
 	#  color: Clear screen color
+	@_locked
 	def Frame_Clear(self, color):
 		self.Byte(0x01)
 		self.Word(color)
@@ -158,6 +173,7 @@ class T5UIC1_LCD:
 	#  width: point width   0x01-0x0F
 	#  height: point height 0x01-0x0F
 	#  x,y: upper left point
+	@_locked
 	def Draw_Point(self, width, height, x, y):
 		self.Byte(0x02)
 		self.Byte(width)
@@ -175,6 +191,7 @@ class T5UIC1_LCD:
 	# (Xn, Yn): Set point coordinate sequence.
 	# Example: AA 02 F8 00 04 04 00 08 00 08 CC 33 C3 3C
 	# /**************Drawing point protocol command can draw multiple points at a time (this function only draws pixels in one position) ********** *****/
+	@_locked
 	def DrawPoint(self, Color, Nx, Ny, X1, Y1):			  # Draw some
 		self.Byte(0x02)
 		self.Word(Color)
@@ -188,6 +205,7 @@ class T5UIC1_LCD:
 	#   color: Line segment color
 	#   xStart/yStart: Start point
 	#   xEnd/yEnd: End point
+	@_locked
 	def Draw_Line(self, color, xStart, yStart, xEnd, yEnd):
 		self.Byte(0x03)
 		self.Word(color)
@@ -202,6 +220,7 @@ class T5UIC1_LCD:
 	#   color: Rectangle color
 	#   xStart/yStart: upper left point
 	#   xEnd/yEnd: lower right point
+	@_locked
 	def Draw_Rectangle(self, mode, color, xStart, yStart, xEnd, yEnd):
 		self.Byte(0x05)
 		self.Byte(mode)
@@ -219,6 +238,7 @@ class T5UIC1_LCD:
 	#   color: Fill color
 	#   xStart/yStart: upper left point
 	#   xEnd/yEnd: bottom right point
+	@_locked
 	def Frame_AreaMove(self, mode, dir, dis, color, xStart, yStart, xEnd, yEnd):
 		self.Byte(0x09)
 		self.Byte((mode << 7) | dir)
@@ -235,6 +255,7 @@ class T5UIC1_LCD:
 	# x0: the abscissa of the center of the circle
 	# y0: ordinate of the center of the circle
 	# r: circle radius
+	@_locked
 	def Draw_Circle(self, Color, x0, y0, r):  # Draw a circle
 		b = 0
 		a = 0
@@ -259,6 +280,7 @@ class T5UIC1_LCD:
 	# x0: the abscissa of the center of the circle
 	# y0: ordinate of the center of the circle
 	# r: circle radius
+	@_locked
 	def CircleFill(self, FColor, x0, y0, r):  # Round filling
 		b = 0
 		for i in range(r, 0, -1):
@@ -289,6 +311,7 @@ class T5UIC1_LCD:
 	#   bColor: Background color
 	#   x/y: Upper-left coordinate of the string
 	#   *string: The string
+	@_locked
 	def Draw_String(self, widthAdjust, bShow, size, color, bColor, x, y, string):
 		self.Byte(0x11)
 		# Bit 7: widthAdjust
@@ -313,6 +336,7 @@ class T5UIC1_LCD:
 	#   iNum: Number of digits
 	#   x/y: Upper-left coordinate
 	#   value: Integer value
+	@_locked
 	def Draw_IntValue(self, bShow, zeroFill, zeroMode, size, color, bColor, iNum, x, y, value):
 		self.Byte(0x14)
 		# Bit 7: bshow
@@ -341,6 +365,7 @@ class T5UIC1_LCD:
 	#   fNum: Number of decimal digits
 	#   x/y: Upper-left point
 	#   value: Float value
+	@_locked
 	def Draw_FloatValue(self, bShow, zeroFill, zeroMode, size, color, bColor, iNum, fNum, x, y, value):
 		self.Byte(0x14)
 		self.Byte((bShow * 0x80) | (zeroFill * 0x20) | (zeroMode * 0x10) | size)
@@ -353,6 +378,7 @@ class T5UIC1_LCD:
 		self.Long(value)
 		self.Send()
 
+	@_locked
 	def Draw_Signed_Float(self, size, bColor, iNum, fNum, x, y, value):
 		if value < 0:
 			self.Draw_String(False, True, size, self.Color_White, bColor, x - 6, y, "-")
@@ -365,6 +391,7 @@ class T5UIC1_LCD:
 
 	# Draw JPG and cached in #0 virtual display area
 	# id: Picture ID
+	@_locked
 	def JPG_ShowAndCache(self, id):
 		self.Word(0x2200)
 		self.Byte(id)
@@ -374,6 +401,7 @@ class T5UIC1_LCD:
 	#   libID: Icon library ID
 	#   picID: Icon ID
 	#   x/y: Upper-left point
+	@_locked
 	def ICON_Show(self, libID, picID, x, y):
 		if x > self.DWIN_WIDTH - 1:
 			x = self.DWIN_WIDTH - 1
@@ -389,12 +417,14 @@ class T5UIC1_LCD:
 	# Unzip the JPG picture to a virtual display area
 	#  n: Cache index
 	#  id: Picture ID
+	@_locked
 	def JPG_CacheToN(self, n, id):
 		self.Byte(0x25)
 		self.Byte(n)
 		self.Byte(id)
 		self.Send()
 
+	@_locked
 	def JPG_CacheTo1(self, id):
 		self.JPG_CacheToN(1, id)
 
@@ -403,6 +433,7 @@ class T5UIC1_LCD:
 	#   xStart/yStart: Upper-left of virtual area
 	#   xEnd/yEnd: Lower-right of virtual area
 	#   x/y: Screen paste point
+	@_locked
 	def Frame_AreaCopy(self, cacheID, xStart, yStart, xEnd, yEnd, x, y):
 		self.Byte(0x27)
 		self.Byte(0x80 | cacheID)
@@ -414,6 +445,7 @@ class T5UIC1_LCD:
 		self.Word(y)
 		self.Send()
 
+	@_locked
 	def Frame_TitleCopy(self, id, x1, y1, x2, y2):
 		self.Frame_AreaCopy(id, x1, y1, x2, y2, 14, 8)
 
@@ -425,6 +457,7 @@ class T5UIC1_LCD:
 	#   picIDe: Icon ending ID
 	#   x/y: Upper-left point
 	#   interval: Display time interval, unit 10mS
+	@_locked
 	def ICON_Animation(self, animID, animate, libID, picIDs, picIDe, x, y, interval):
 		if x > self.DWIN_WIDTH - 1:
 			x = self.DWIN_WIDTH - 1
@@ -446,6 +479,7 @@ class T5UIC1_LCD:
 
 	#  Animation Control
 	#   state: 16 bits, each bit is the state of an animation id
+	@_locked
 	def ICON_AnimationControl(self, state):
 		self.Byte(0x28)
 		self.Word(state)
@@ -456,6 +490,7 @@ class T5UIC1_LCD:
 	# (Nx, Ny): The coordinates of the upper left corner displayed by the QR code
 	# str: multi-bit data
 	# /**************The size of the QR code is (46*QR_Pixel)*(46*QR_Pixle) dot matrix************/
+	@_locked
 	def QR_Code(self, QR_Pixel, Xs, Ys, data):	    # Display QR code
 		self.Byte(0x21)  # Display QR code instruction
 		self.Word(Xs)  # Two-dimensional code Xs coordinate high eight

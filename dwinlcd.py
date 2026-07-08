@@ -364,6 +364,7 @@ class DWIN_LCD:
 		# HMI_SDCardInit()
 
 		self.HMI_SetLanguage()
+		self.last_status = self.pd.status
 		self.timer.start()
 		atexit.register(self.lcdExit)
 
@@ -445,7 +446,7 @@ class DWIN_LCD:
 		if (encoder_diffState == self.ENCODER_DIFF_NO):
 			return
 
-		fullCnt = len(self.pd.GetFiles(refresh=True))
+		fullCnt = len(self.pd.GetFiles())
 
 		if (encoder_diffState == self.ENCODER_DIFF_CW and fullCnt):
 			if (self.select_file.inc(1 + fullCnt)):
@@ -576,6 +577,7 @@ class DWIN_LCD:
 				if self.pd.HAS_BED_PROBE:
 					self.pd.probe_calibrate()
 
+				self.dwin_zoffset = self.pd.BABY_Z_VAR
 				self.pd.HMI_ValueStruct.show_mode = -4
 
 				self.lcd.Draw_Signed_Float(
@@ -787,13 +789,33 @@ class DWIN_LCD:
 					self.pd.feedrate_percentage
 				)
 				self.EncoderRateLimit = False
+			elif self.pd.HAS_HOTEND and self.select_tune.now == self.TUNE_CASE_TEMP:  # Nozzle temp
+				self.checkkey = self.ETemp
+				self.pd.HMI_ValueStruct.E_Temp = self.pd.thermalManager['temp_hotend'][0]['target']
+				self.lcd.Draw_IntValue(
+					True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Select_Color,
+					3, 216, self.MBASE(self.TUNE_CASE_TEMP + self.MROWS - self.index_tune),
+					self.pd.HMI_ValueStruct.E_Temp
+				)
+				self.EncoderRateLimit = False
+			elif self.pd.HAS_HEATED_BED and self.select_tune.now == self.TUNE_CASE_BED:  # Bed temp
+				self.checkkey = self.BedTemp
+				self.pd.HMI_ValueStruct.Bed_Temp = self.pd.thermalManager['temp_bed']['target']
+				self.lcd.Draw_IntValue(
+					True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Select_Color,
+					3, 216, self.MBASE(self.TUNE_CASE_BED + self.MROWS - self.index_tune),
+					self.pd.HMI_ValueStruct.Bed_Temp
+				)
+				self.EncoderRateLimit = False
 			elif self.select_tune.now == self.TUNE_CASE_ZOFF:   #z offset
 				self.checkkey = self.Homeoffset
+				self.dwin_zoffset = self.pd.BABY_Z_VAR
 				self.lcd.Draw_Signed_Float(
 					self.lcd.font8x16, self.lcd.Select_Color, 2, 2, 202,
 					self.MBASE(self.TUNE_CASE_ZOFF + self.MROWS - self.index_tune),
 					self.pd.HMI_ValueStruct.offset_value
 				)
+				self.EncoderRateLimit = False
 
 		self.lcd.UpdateLCD()
 
@@ -810,7 +832,7 @@ class DWIN_LCD:
 
 		elif (encoder_diffState == self.ENCODER_DIFF_ENTER):
 			self.checkkey = self.Tune
-			self.encoderRate = True
+			self.EncoderRateLimit = True
 			self.pd.set_feedrate(self.pd.HMI_ValueStruct.print_speed)
 
 		self.lcd.Draw_IntValue(
@@ -902,6 +924,7 @@ class DWIN_LCD:
 						return
 				self.checkkey = self.Extruder
 				self.pd.HMI_ValueStruct.Move_E_scale = self.pd.current_position.e * self.MINUNITMULT
+				self.pd.last_E_scale = self.pd.HMI_ValueStruct.Move_E_scale
 				self.lcd.Draw_Signed_Float(
 					self.lcd.font8x16, self.lcd.Select_Color, 3, 1, 216, self.MBASE(4),
 					self.pd.HMI_ValueStruct.Move_E_scale
@@ -1007,7 +1030,6 @@ class DWIN_LCD:
 		self.lcd.UpdateLCD()
 
 	def HMI_Move_E(self):
-		self.pd.last_E_scale = 0
 		encoder_diffState = self.get_encoder_state()
 		if (encoder_diffState == self.ENCODER_DIFF_NO):
 			return
@@ -1294,6 +1316,7 @@ class DWIN_LCD:
 			self.EncoderRateLimit = True
 			if (self.pd.HMI_ValueStruct.show_mode == -1):  # temperature
 				self.checkkey = self.TemperatureID
+				self.pd.setExtTemp(self.pd.HMI_ValueStruct.E_Temp, 0)
 				self.lcd.Draw_IntValue(
 					True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Color_Bg_Black,
 					3, 216, self.MBASE(temp_line),
@@ -1324,7 +1347,7 @@ class DWIN_LCD:
 					3, 216, self.MBASE(temp_line),
 					self.pd.HMI_ValueStruct.E_Temp
 				)
-				self.pd.setTargetHotend(self.pd.HMI_ValueStruct.E_Temp, 0)
+				self.pd.setExtTemp(self.pd.HMI_ValueStruct.E_Temp, 0)
 			return
 
 		elif (encoder_diffState == self.ENCODER_DIFF_CW):
@@ -1357,12 +1380,13 @@ class DWIN_LCD:
 		elif self.pd.HMI_ValueStruct.show_mode == -3:
 			bed_line = self.PREHEAT_CASE_BED
 		else:
-			bed_line = self.TUNE_CASE_TEMP + self.MROWS - self.index_tune
+			bed_line = self.TUNE_CASE_BED + self.MROWS - self.index_tune
 
 		if (encoder_diffState == self.ENCODER_DIFF_ENTER):
 			self.EncoderRateLimit = True
 			if (self.pd.HMI_ValueStruct.show_mode == -1):  # temperature
 				self.checkkey = self.TemperatureID
+				self.pd.setBedTemp(self.pd.HMI_ValueStruct.Bed_Temp)
 				self.lcd.Draw_IntValue(
 					True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Color_Bg_Black,
 					3, 216, self.MBASE(bed_line),
@@ -1393,7 +1417,7 @@ class DWIN_LCD:
 					3, 216, self.MBASE(bed_line),
 					self.pd.HMI_ValueStruct.Bed_Temp
 				)
-				self.pd.setTargetHotend(self.pd.HMI_ValueStruct.Bed_Temp, 0)
+				self.pd.setBedTemp(self.pd.HMI_ValueStruct.Bed_Temp)
 			return
 
 		elif (encoder_diffState == self.ENCODER_DIFF_CW):
@@ -1413,6 +1437,69 @@ class DWIN_LCD:
 			3, 216, self.MBASE(bed_line),
 			self.pd.HMI_ValueStruct.Bed_Temp
 		)
+
+	def HMI_FanSpeed(self):
+		encoder_diffState = self.get_encoder_state()
+		if (encoder_diffState == self.ENCODER_DIFF_NO):
+			return
+
+		if self.pd.HMI_ValueStruct.show_mode == -1:
+			fan_line = self.TEMP_CASE_FAN
+		elif self.pd.HMI_ValueStruct.show_mode == -2:
+			fan_line = self.PREHEAT_CASE_FAN
+		elif self.pd.HMI_ValueStruct.show_mode == -3:
+			fan_line = self.PREHEAT_CASE_FAN
+		else:
+			fan_line = self.TUNE_CASE_FAN + self.MROWS - self.index_tune
+
+		if (encoder_diffState == self.ENCODER_DIFF_ENTER):
+			self.EncoderRateLimit = True
+			if (self.pd.HMI_ValueStruct.show_mode == -1):  # temperature
+				self.checkkey = self.TemperatureID
+				self.pd.setFanSpeed(self.pd.HMI_ValueStruct.Fan_speed)
+			elif (self.pd.HMI_ValueStruct.show_mode == -2):
+				self.checkkey = self.PLAPreheat
+				self.pd.material_preset[0].fan_speed = self.pd.HMI_ValueStruct.Fan_speed
+			elif (self.pd.HMI_ValueStruct.show_mode == -3):
+				self.checkkey = self.ABSPreheat
+				self.pd.material_preset[1].fan_speed = self.pd.HMI_ValueStruct.Fan_speed
+			else:  # tune
+				self.checkkey = self.Tune
+				self.pd.setFanSpeed(self.pd.HMI_ValueStruct.Fan_speed)
+			self.lcd.Draw_IntValue(
+				True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Color_Bg_Black,
+				3, 216, self.MBASE(fan_line),
+				self.pd.HMI_ValueStruct.Fan_speed
+			)
+			return
+
+		elif (encoder_diffState == self.ENCODER_DIFF_CW):
+			self.pd.HMI_ValueStruct.Fan_speed += 1
+		elif (encoder_diffState == self.ENCODER_DIFF_CCW):
+			self.pd.HMI_ValueStruct.Fan_speed -= 1
+
+		if self.pd.HMI_ValueStruct.Fan_speed > 100:
+			self.pd.HMI_ValueStruct.Fan_speed = 100
+		if self.pd.HMI_ValueStruct.Fan_speed < 0:
+			self.pd.HMI_ValueStruct.Fan_speed = 0
+		self.lcd.Draw_IntValue(
+			True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Select_Color,
+			3, 216, self.MBASE(fan_line),
+			self.pd.HMI_ValueStruct.Fan_speed
+		)
+
+	# HAS_ONESTEP_LEVELING is off by default; this stub keeps the main-menu
+	# dispatch safe if it is ever enabled without a leveling implementation.
+	def HMI_Leveling(self):
+		self.checkkey = self.MainMenu
+		self.select_page.set(3)
+		self.Goto_MainMenu()
+		self.lcd.UpdateLCD()
+
+	# Only one language pack is shipped; this is a safe no-op so the Prepare
+	# menu never raises if the (currently unreachable) language item fires.
+	def HMI_ToggleLanguage(self):
+		self.HMI_SetLanguage()
 
 # ---------------------Todo--------------------------------#
 
@@ -1694,6 +1781,7 @@ class DWIN_LCD:
 	def Draw_Print_File_Menu(self):
 		self.Clear_Title_Bar()
 		self.lcd.Frame_TitleCopy(1, 52, 31, 137, 41)  # "Print file"
+		self.pd.GetFiles(refresh=True)  # refresh once when opening the menu
 		self.Redraw_SD_List()
 
 	def Draw_Prepare_Menu(self):
@@ -1844,7 +1932,7 @@ class DWIN_LCD:
 		i = 0
 		if self.pd.HAS_HOTEND:
 			i += 1
-			self.Draw_Menu_Line(self.ICON_SetEndTemp + (self.TEMP_CASE_TEMP) - 1)
+			self.Draw_Menu_Line(i, self.ICON_SetEndTemp)
 			self.lcd.Draw_IntValue(
 				True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Color_Bg_Black,
 				3, 216, self.MBASE(i),
@@ -1852,7 +1940,7 @@ class DWIN_LCD:
 			)
 		if self.pd.HAS_HEATED_BED:
 			i += 1
-			self.Draw_Menu_Line(self.ICON_SetEndTemp + (self.TEMP_CASE_BED) - 1)
+			self.Draw_Menu_Line(i, self.ICON_SetBedTemp)
 			self.lcd.Draw_IntValue(
 				True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Color_Bg_Black,
 				3, 216, self.MBASE(i),
@@ -1860,7 +1948,7 @@ class DWIN_LCD:
 			)
 		if self.pd.HAS_FAN:
 			i += 1
-			self.Draw_Menu_Line(self.ICON_SetEndTemp + (self.TEMP_CASE_FAN) - 1)
+			self.Draw_Menu_Line(i, self.ICON_FanSpeed)
 			self.lcd.Draw_IntValue(
 				True, True, 0, self.lcd.font8x16, self.lcd.Color_White, self.lcd.Color_Bg_Black,
 				3, 216, self.MBASE(i),
@@ -1869,10 +1957,10 @@ class DWIN_LCD:
 		if self.pd.HAS_HOTEND:
 			# PLA/ABS items have submenus
 			i += 1
-			self.Draw_Menu_Line(self.ICON_SetEndTemp + (self.TEMP_CASE_PLA) - 1)
+			self.Draw_Menu_Line(i, self.ICON_SetPLAPreheat)
 			self.Draw_More_Icon(i)
 			i += 1
-			self.Draw_Menu_Line(self.ICON_SetEndTemp + (self.TEMP_CASE_ABS) - 1)
+			self.Draw_Menu_Line(i, self.ICON_SetABSPreheat)
 			self.Draw_More_Icon(i)
 
 	def Draw_Motion_Menu(self):
@@ -1888,13 +1976,13 @@ class DWIN_LCD:
 			self.Draw_Menu_Cursor(self.select_motion.now)
 
 		i = 1
-		self.Draw_Menu_Line(self.ICON_MaxSpeed + (self.MOTION_CASE_RATE) - 1)
+		self.Draw_Menu_Line(i, self.ICON_MaxSpeed)
 		self.Draw_More_Icon(i)
 		i += 1
-		self.Draw_Menu_Line(self.ICON_MaxSpeed + (self.MOTION_CASE_ACCEL) - 1)
+		self.Draw_Menu_Line(i, self.ICON_MaxAccelerated)
 		self.Draw_More_Icon(i)
 		i += 1
-		self.Draw_Menu_Line(self.ICON_MaxSpeed + (self.MOTION_CASE_STEPS) - 1)
+		self.Draw_Menu_Line(i, self.ICON_Step)
 		self.Draw_More_Icon(i)
 
 	def Draw_Move_Menu(self):
@@ -2210,8 +2298,22 @@ class DWIN_LCD:
 	# --------------------------------------------------------------#
 
 	def EachMomentUpdate(self):
+		# This runs on the multitimer thread. Any uncaught exception here would
+		# kill that thread and freeze the display, so guard the whole body.
+		try:
+			self._each_moment_update()
+		except Exception as e:
+			print('EachMomentUpdate error (ignored):', e)
+
+	def _each_moment_update(self):
 		# variable update
 		update = self.pd.update_variable()
+
+		# Print finished / cancelled acknowledgement resets feedrate and homes view
+		if self.dwin_abort_flag:
+			self.dwin_abort_flag = False
+			self.pd.HMI_ValueStruct.print_speed = self.pd.feedrate_percentage = 100
+
 		if self.last_status != self.pd.status:
 			self.last_status = self.pd.status
 			print(self.pd.status)
@@ -2297,8 +2399,8 @@ class DWIN_LCD:
 			self.HMI_Zoffset()
 		elif self.checkkey == self.BedTemp:
 			self.HMI_BedTemp()
-		# elif self.checkkey == self.FanSpeed:
-		# 	self.HMI_FanSpeed()
+		elif self.checkkey == self.FanSpeed:
+			self.HMI_FanSpeed()
 		elif self.checkkey == self.PrintSpeed:
 			self.HMI_PrintSpeed()
 		elif self.checkkey == self.MaxSpeed_value:
