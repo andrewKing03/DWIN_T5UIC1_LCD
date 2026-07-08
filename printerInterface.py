@@ -1,5 +1,6 @@
 import threading
 import errno
+import os
 import select
 import socket
 import json
@@ -236,6 +237,15 @@ class PrinterData:
 	job_Info = None
 	file_name = ""
 
+	# Klipper velocity limits (global, runtime-settable via SET_VELOCITY_LIMIT)
+	max_velocity = 500
+	max_accel = 3000
+	square_corner_velocity = 5.0
+
+	# Where edited preheat presets are persisted (next to this module so it
+	# does not depend on the current working directory)
+	PRESET_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'preheat_presets.json')
+
 	HMI_ValueStruct = HMI_value_t()
 	HMI_flag = HMI_Flag_t()
 
@@ -259,6 +269,7 @@ class PrinterData:
 	def __init__(self, API_Key, URL='127.0.0.1'):
 		self.op = MoonrakerSocket(URL, 80, API_Key)
 		self.status = None
+		self.load_presets()
 		print(self.op.base_address)
 		# self.ks = KlippySocket('/tmp/klippy_uds', callback=self.klippy_callback)
 		# this fixes it to where the correct socket is defined for Mainsailos running Klipper
@@ -401,8 +412,39 @@ class PrinterData:
 			)
 			self.X_MAX_POS = int(volume[0])
 			self.Y_MAX_POS = int(volume[1])
+			self._store_velocity_limits(toolhead)
 		except (TypeError, KeyError):
 			print('Warning: could not read toolhead volume; using defaults')
+
+	def _store_velocity_limits(self, toolhead):
+		# toolhead query exposes the live global limits
+		if 'max_velocity' in toolhead:
+			self.max_velocity = int(toolhead['max_velocity'])
+		if 'max_accel' in toolhead:
+			self.max_accel = int(toolhead['max_accel'])
+		if 'square_corner_velocity' in toolhead:
+			self.square_corner_velocity = float(toolhead['square_corner_velocity'])
+
+	def get_velocity_limits(self):
+		# Refresh the cached limits from Klipper (used when opening the Motion menu)
+		data = self.getREST('/printer/objects/query?toolhead')
+		try:
+			self._store_velocity_limits(data['result']['status']['toolhead'])
+		except (TypeError, KeyError):
+			print('Warning: could not read velocity limits; using cached values')
+		return self.max_velocity, self.max_accel, self.square_corner_velocity
+
+	def set_max_velocity(self, value):
+		self.max_velocity = int(value)
+		self.sendGCode('SET_VELOCITY_LIMIT VELOCITY=%s' % self.max_velocity)
+
+	def set_max_accel(self, value):
+		self.max_accel = int(value)
+		self.sendGCode('SET_VELOCITY_LIMIT ACCEL=%s' % self.max_accel)
+
+	def set_square_corner_velocity(self, value):
+		self.square_corner_velocity = float(value)
+		self.sendGCode('SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=%s' % self.square_corner_velocity)
 
 	def GetFiles(self, refresh=False):
 		if not self.files or refresh:
@@ -544,9 +586,44 @@ class PrinterData:
 		elif profile == "ABS":
 			self.preHeat(self.material_preset[1].bed_temp, self.material_preset[1].hotend_temp)
 
+	def load_presets(self):
+		# Restore edited preheat presets from disk, if present. Missing or
+		# corrupt files leave the hardcoded defaults in place.
+		try:
+			with open(self.PRESET_FILE) as f:
+				data = json.load(f)
+		except FileNotFoundError:
+			return
+		except (JSONDecodeError, ValueError, OSError) as e:
+			print('Could not load preheat presets:', e)
+			return
+		for i, p in enumerate(data):
+			if i < len(self.material_preset):
+				mp = self.material_preset[i]
+				mp.hotend_temp = p.get('hotend_temp', mp.hotend_temp)
+				mp.bed_temp = p.get('bed_temp', mp.bed_temp)
+				mp.fan_speed = p.get('fan_speed', mp.fan_speed)
+		print('Loaded preheat presets from', self.PRESET_FILE)
+
 	def save_settings(self):
-		print('saving settings')
-		return True
+		# Persist the current preheat presets so edits survive a restart.
+		try:
+			data = [
+				{
+					'name': p.name,
+					'hotend_temp': p.hotend_temp,
+					'bed_temp': p.bed_temp,
+					'fan_speed': p.fan_speed,
+				}
+				for p in self.material_preset
+			]
+			with open(self.PRESET_FILE, 'w') as f:
+				json.dump(data, f, indent=2)
+			print('Saved preheat presets to', self.PRESET_FILE)
+			return True
+		except OSError as e:
+			print('Failed to save preheat presets:', e)
+			return False
 
 	def setExtTemp(self, target, toolnum=0):
 		self.sendGCode('M104 T%s S%s' % (toolnum, target))
